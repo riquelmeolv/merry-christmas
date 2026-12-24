@@ -142,7 +142,7 @@ for (let i = 0; i < 5200; i++) {
   const u = i / 5200, y = 0.2 + u * (HEIGHT - 0.42), a = TAU * 4.5 * u;
   const r = radius(y) + 0.055, sag = 0.055 * Math.abs(Math.sin(a * 2.5)), t = rnd() * TAU, q = .02 * Math.sqrt(rnd());
   add(Math.cos(a) * (r + q * Math.cos(t)), y - sag + q * Math.sin(t), Math.sin(a) * (r + q * Math.cos(t)),
-      GOLD, "=~$*", span(T.garland, u), 0.82 + .3 * rnd(), null, rnd() * TAU);
+     GOLD, "=~$*", span(T.garland, u), 1.2 + .25 * rnd(), null, rnd() * TAU);
 }
 // Bolas, com sombra, reflexo e tampinha dourada
 for (let k = 0; k < 38; k++) {
