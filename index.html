@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Árvore de Natal ASCII</title>
+<meta name="description" content="Uma árvore de Natal 3D feita só de caracteres.">
+<style>
+  * { box-sizing: border-box; margin: 0 }
+  html, body { height: 100%; overflow: hidden; background: #070b16; color: #e9e4d4;
+    font-family: Consolas, Menlo, "DejaVu Sans Mono", monospace }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block }
+  button { font: inherit; color: inherit; background: #070b16; border: 1px solid #55607a;
+    padding: 10px 14px; min-height: 44px; cursor: pointer }
+  button:hover { border-color: #ffc45a; color: #ffc45a }
+  button:focus-visible { outline: 2px solid #ffc45a; outline-offset: 3px }
+  #go { position: fixed; inset: 0; width: 100%; background: none; border: 0; display: flex; align-items: flex-end;
+    justify-content: center; padding: 0 20px 13vh; font-size: 18px; line-height: 1.5; text-align: center; color: #e9e4d4;
+    touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none }
+  #go:hover { color: #e9e4d4 }
+  #go:focus-visible { outline-offset: -8px }
+  #toast { position: fixed; left: 50%; transform: translateX(-50%); width: max-content; max-width: min(92vw, 560px);
+    padding: 8px 14px; background: #070b16; border: 1px solid #ffc45a; font-size: 15px; line-height: 1.45;
+    text-align: center; pointer-events: none }
+  #toast small { display: block; font-size: 13px; color: #a9b3cb }
+  #bar { position: fixed; top: 12px; right: 12px; display: flex; gap: 8px; font-size: 13px;
+    opacity: .55; transition: opacity .2s }
+  #bar:hover, #bar:focus-within { opacity: 1 }
+  #yt { position: fixed; left: 12px; bottom: 12px; width: 320px; height: 200px }
+  #yt iframe { width: 100%; height: 100%; border: 0; display: block }
+  @media (orientation: portrait) { #yt { width: min(320px, calc(100% - 24px)); left: 50%; transform: translateX(-50%) } }
+  [hidden] { display: none !important }
+</style>
+</head>
+<body>
+<canvas id="c" role="img" aria-label="Árvore de Natal girando, desenhada com caracteres"></canvas>
+<button id="go" aria-label="Segure para juntar as estrelas e solte para acender a árvore"><span id="tip"></span></button>
+<div id="toast" role="status" hidden></div>
+<div id="yt" hidden><div id="ytp"></div></div>
+<div id="bar" hidden>
+  <button id="bPause">Pausar</button>
+  <button id="bAgain">Reiniciar</button>
+  <button id="bMute">Sem som</button>
+</div>
+
+<script>
+// ───────── Personalize aqui ─────────
+const MESSAGE = "FELIZ NATAL 2026";
+const YOUTUBE_ID = "Q_yuO8UNGmY"; // Ed Sheeran & Elton John - Merry Christmas
+const MUSIC_FILE = "Wham_-_Last_Christmas_Official_Video.mp3";            // ex.: "musica.mp3" na mesma pasta; tem prioridade sobre o YouTube
+                                  // Sem nenhum dos dois (ou se falharem): Jingle Bells sintetizado
+const GIFT_MESSAGES = [           // o que aparece ao abrir cada presente
+  "Confete! Que 2027 venha cheio de coisa boa.",
+  "Nevasca! Melhor pegar um casaco.",
+  "Modo festa ligado.",
+  "$ git commit -m \"feliz natal\"",
+  "Ho ho ho! Olha para o céu.",
+];
+const FINALE = "Você abriu todos os presentes. Feliz Natal!";
+const SLEIGH_EVERY = [35, 70];    // o trenó passa sozinho a cada 35 a 70 segundos
+const VOLUME = 0.5;
+const GLOW = 0.26;                // força do brilho em volta dos caracteres (0 desliga)
+const SPIN = 0.32;                // velocidade do giro, em radianos por segundo
+// ─────────────────────────────────────
+
+const TAU = Math.PI * 2, HEIGHT = 2.5;
+const T = { grow: [0.8, 5.8], garland: [5.8, 8], balls: [7.8, 9.8], lights: [8.8, 11],
+            gifts: [10.8, 12.2], star: 12.4, message: 14 };
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+// Aleatório com semente: a árvore nasce sempre igual
+let seed = 25122026;
+function rnd() {
+  seed = (seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+const span = ([a, b], u) => a + (b - a) * u;
+
+// ───────── Cores e caracteres ─────────
+const COLORS = [[48,190,100], [236,188,72], [224,44,54], [250,222,150], [235,238,240],
+                [58,104,226], [158,102,60], [104,118,150], [240,184,146]];
+const [GREEN, GOLD, RED, WARM, WHITE, BLUE, BROWN, DIM, SKIN] = COLORS.keys();
+const CHARS = "%&#WXVx*+o@O=~$H|.-01";
+const LEVELS = 16;
+const pick = s => CHARS.indexOf(s[Math.floor(rnd() * s.length)]);
+
+// ───────── Modelo: uma nuvem de pontos 3D ─────────
+let pts = [], gift = 0;                  // gift: 1 a 5 = caixa do presente, 9 a 13 = tampa e laço
+const giftAt = [null];
+// l = brilho; n = normal (para a luz); blink = fase do pisca-pisca; shiny = tem reflexo branco
+function add(x, y, z, color, chars, born, l = 1, n = null, blink = -1, shiny = 0, solid = shiny) {
+  pts.push({ x, y, z, color, ch: pick(chars), born, l, nx: n ? n[0] : 0, ny: n ? n[1] : 0, nz: n ? n[2] : 0,
+             lit: n ? 1 : 0, blink, shiny, solid, glow: 0, gift });
+}
+const radius = y => 0.95 * (1 - y / HEIGHT) + 0.03;
+const tips = [];
+function sphere(n, f) {
+  for (let i = 0; i < n; i++) {
+    const y = 1 - 2 * (i + 0.5) / n, r = Math.sqrt(1 - y * y), a = i * 2.399963;
+    f(Math.cos(a) * r, y, Math.sin(a) * r);
+  }
+}
+
+// Chão nevado
+for (let i = 0; i < 5200; i++) {
+  const a = rnd() * TAU, r = Math.sqrt(rnd()) * 1.38;
+  add(Math.cos(a) * r, -0.13, Math.sin(a) * r, DIM, "..-~", 0.2 + r * 0.5, 0.62 * (1 - r / 1.6));
+}
+// Tronco
+for (let i = 0; i < 1600; i++) {
+  const a = rnd() * TAU, y = rnd() * 0.42 - 0.13, c = Math.cos(a), s = Math.sin(a);
+  add(c * 0.12, y, s * 0.12, BROWN, "|H#", T.grow[0] * rnd(), 0.95, [c, 0, s]);
+}
+// Galhos: ponta clara e miolo escuro, para dar para ver cada camada
+const TIERS = 21;
+for (let i = 0; i < TIERS; i++) {
+  const u = i / (TIERS - 1), y = 0.24 + u * (HEIGHT - 0.27), R = radius(y);
+  const branches = Math.round(8 + 14 * (1 - u));
+  for (let b = 0; b < branches; b++) {
+    const a = TAU * (b + rnd() * 0.45) / branches + i * 0.8, c = Math.cos(a), d = Math.sin(a);
+    const L = R * (0.86 + rnd() * 0.2), n = Math.round(36 + 150 * (1 - u)), droop = 0.1 + 0.1 * (1 - u);
+    for (let k = 0; k < n; k++) {
+      const s = Math.pow(rnd(), 0.55), side = rnd() + rnd() - 1, w = (0.025 + 0.12 * s * (1.15 - s * .5)) * side;
+      const h = (rnd() - 0.5) * 0.06, yy = y - droop * s * s - Math.abs(side) * 0.035 + h;
+      add(c * s * L - d * w, yy, d * s * L + c * w, GREEN, s > .8 ? "*xVX%" : "%&#WXVx",
+          span(T.grow, Math.max(0, yy) / HEIGHT) + rnd() * 0.25,
+          0.2 + 0.62 * s * s + h * 4, [c * .85, .5, d * .85]);
+    }
+    const tx = c * L, ty = y - droop, tz = d * L;
+    tips.push([tx * 1.03, ty + .01, tz * 1.03]);
+    if (rnd() < .16) for (let k = 0; k < 7; k++) {         // neve na ponta do galho
+      const s = .78 + rnd() * .22, w = (rnd() - .5) * .07;
+      add(c * s * L - d * w, y - droop * s * s + .045, d * s * L + c * w, WHITE, "*+", span(T.grow, ty / HEIGHT) + .5, .8, [0, 1, 0]);
+    }
+  }
+}
+const needlesEnd = pts.length;
+// Festão: espiral dourada com pequenas barrigas
+for (let i = 0; i < 5200; i++) {
+  const u = i / 5200, y = 0.2 + u * (HEIGHT - 0.42), a = TAU * 4.5 * u;
+  const r = radius(y) + 0.055, sag = 0.055 * Math.abs(Math.sin(a * 2.5)), t = rnd() * TAU, q = .02 * Math.sqrt(rnd());
+  add(Math.cos(a) * (r + q * Math.cos(t)), y - sag + q * Math.sin(t), Math.sin(a) * (r + q * Math.cos(t)),
+      GOLD, "=~$*", span(T.garland, u), 0.82 + .3 * rnd(), null, rnd() * TAU);
+}
+// Bolas, com sombra, reflexo e tampinha dourada
+for (let k = 0; k < 38; k++) {
+  const u = (k + 0.5) / 38, y = 0.2 + Math.pow(u, 1.35) * (HEIGHT - 0.55), a = k * 2.399963;
+  const r = radius(y) + 0.03, size = 0.092 - 0.036 * u, born = span(T.balls, rnd());
+  const color = [RED, RED, GOLD, RED, GOLD][k % 5], X = Math.cos(a) * r, Z = Math.sin(a) * r;
+  sphere(420, (x, yy, z) => add(X + x * size, y + yy * size, Z + z * size, color, "@O#%", born, 1.15, [x, yy, z], -1, 1));
+  for (let i = 0; i < 14; i++) add(X + (rnd() - .5) * .03, y + size + rnd() * .025, Z + (rnd() - .5) * .03, GOLD, "$", born, 1);
+}
+// Luzinhas nas pontas dos galhos, que também iluminam as folhas em volta
+const lamps = tips.filter(() => rnd() < .62);
+for (const [x, y, z] of lamps) {
+  const born = span(T.lights, rnd()), ph = rnd() * TAU;
+  for (let k = 0; k < 7; k++)
+    add(x + (rnd() - .5) * .032, y + (rnd() - .5) * .032, z + (rnd() - .5) * .032, WARM, "o*", born, 1.05, null, ph);
+}
+for (let i = 0; i < needlesEnd; i++) {
+  const p = pts[i]; let e = 0;
+  for (const [x, y, z] of lamps) {
+    const dy = p.y - y; if (dy > .16 || dy < -.16) continue;
+    const q = (p.x - x) ** 2 + dy * dy + (p.z - z) ** 2;
+    if (q < .025) e += 1 - q / .025;
+  }
+  p.glow = Math.min(.16, e * .08);
+}
+// Presentes: [ângulo, distância, largura, altura, cor, fita]
+[[0.3, 1.02, .34, .30, RED, GOLD], [1.5, 1.08, .28, .36, BLUE, WHITE], [2.6, 1.0, .36, .24, GREEN, GOLD],
+ [3.8, 1.06, .30, .32, WHITE, RED], [5.1, 1.03, .34, .28, GREEN, RED]].forEach(([a, d, w, h, color, rib], gi) => {
+  const id = gi + 1, born = span(T.gifts, gi / 4), cx = Math.cos(a) * d, cz = Math.sin(a) * d;
+  const ta = Math.cos(gi), tb = Math.sin(gi);              // cada caixa com um giro próprio
+  const at = (x, z) => [cx + (x * ta - z * tb), cz + (x * tb + z * ta)];
+  giftAt.push([cx, h, cz]);
+  for (let i = 0; i < 5200; i++) {
+    const face = Math.floor(rnd() * 5), p = rnd() - .5, q = rnd() - .5;
+    let x = p, y = q + .5, z = .5, n = [0, 0, 1];
+    if (face === 1) { z = -.5; n = [0, 0, -1] }
+    else if (face === 2) { x = .5; z = p; n = [1, 0, 0] }
+    else if (face === 3) { x = -.5; z = p; n = [-1, 0, 0] }
+    else if (face === 4) { y = 1; z = q; n = [0, 1, 0] }
+    const ribbon = Math.abs(p) < .09 || (face === 4 && Math.abs(q) < .09), lid = y > .8 && !ribbon;
+    gift = y > .8 ? id + 8 : id;
+    const [X, Z] = at(x * w * (lid ? 1.07 : 1), z * w * (lid ? 1.07 : 1));
+    add(X, y * h - .13, Z, ribbon ? rib : color, ribbon ? "X$" : lid ? "=#" : "#%&", born, lid ? 1.2 : 1,
+        [n[0] * ta - n[2] * tb, n[1], n[0] * tb + n[2] * ta], -1, 0, 1);
+  }
+  gift = id + 8;
+  for (let i = 0; i < 420; i++) {           // laço
+    const t = rnd() * TAU, s = Math.sin(t) * Math.cos(t), [X, Z] = at(Math.cos(t) * .11, s * .12);
+    add(X, h - .11 + Math.abs(s) * .17 + rnd() * .02, Z, rib, "@$", born, 1.15);
+  }
+});
+gift = 0;
+// Tudo em arrays numéricos: bem mais rápido que percorrer objetos a cada quadro
+pts.sort((a, b) => a.born - b.born);
+const N = pts.length, PT = {};
+for (const k of ["x", "y", "z", "nx", "ny", "nz", "born", "l", "blink", "glow"]) PT[k] = Float32Array.from(pts, p => p[k]);
+for (const k of ["color", "ch", "lit", "shiny", "solid", "gift"]) PT[k] = Uint8Array.from(pts, p => p[k]);
+pts = null;
+// A estrela fica sempre de frente, então é um caso à parte
+const starPts = [];
+while (starPts.length < 1500) {
+  const x = rnd() * 2 - 1, y = rnd() * 2 - 1, r = Math.hypot(x, y);
+  const k = ((Math.atan2(x, y) / TAU * 5) % 1 + 1) % 1, f = Math.abs(k - .5) * 2;
+  if (r < .4 + .6 * Math.pow(f, 1.6)) starPts.push([x * .17, y * .17, pick("#*$")]);
+}
+const sky = Array.from({ length: 420 }, () => ({ x: rnd(), y: rnd(), ph: rnd() * TAU, d: rnd(), ch: pick("..+*") }));
+const snow = Array.from({ length: 190 }, () => ({ x: rnd(), y: rnd(), v: .02 + rnd() * .05, ph: rnd() * TAU }));
+
+const storm = Array.from({ length: 620 }, () => ({ x: rnd(), y: rnd(), v: rnd(), ph: rnd() * TAU }));
+
+// ───────── Tela ─────────
+const $ = id => document.getElementById(id);
+const cv = $("c"), g = cv.getContext("2d", { alpha: false });
+let W, H, S, oy, small = [], cw, chh, cols, rows, atlas, zb, cellCh, cellCo, cellL, cellId, dpr = 1;
+
+function resize() {
+  dpr = Math.min(devicePixelRatio || 1, 2);
+  W = cv.width = Math.round(innerWidth * dpr);
+  H = cv.height = Math.round(innerHeight * dpr);
+  // Em tela em pé, o player fica embaixo e a árvore sobe
+  const free = !$("yt").hidden && H > W ? H - 222 * dpr : H;
+  S = Math.min(free * 0.27, W * 0.345);
+  oy = free / 2 + 1.1 * S;
+  chh = Math.max(Math.round(S / 24), Math.round(6 * dpr));
+  cw = Math.max(3, Math.round(chh * 0.62));
+  small = [3, 8, 18].map(d => Object.assign(document.createElement("canvas"),
+    { width: Math.ceil(W / d), height: Math.ceil(H / d) }));
+  cols = Math.ceil(W / cw); rows = Math.ceil(H / chh);
+  const n = cols * rows;
+  zb = new Float32Array(n); cellCh = new Uint8Array(n); cellCo = new Uint8Array(n); cellL = new Uint8Array(n); cellId = new Uint8Array(n);
+  if (!started) aim = { x: W / 2, y: H * .42 };
+  $("toast").style.top = Math.min((oy + .55 * S) / dpr, free / dpr - 68) + "px";
+  // Atlas: cada caractere já pintado em cada cor e brilho (muito mais rápido que fillText por célula)
+  atlas = document.createElement("canvas");
+  atlas.width = CHARS.length * cw; atlas.height = COLORS.length * LEVELS * chh;
+  const a = atlas.getContext("2d");
+  a.font = `bold ${chh}px Consolas, Menlo, "DejaVu Sans Mono", monospace`;
+  a.textAlign = "center"; a.textBaseline = "middle";
+  COLORS.forEach((c, ci) => {
+    for (let l = 0; l < LEVELS; l++) {
+      const f = l / (LEVELS - 1), k = Math.min(1, 0.13 + 1.05 * f), wh = Math.max(0, f - .9) * 1.6;
+      a.fillStyle = `rgb(${c.map(v => Math.round((v + (255 - v) * wh) * k))})`;
+      for (let i = 0; i < CHARS.length; i++)
+        a.fillText(CHARS[i], (i + .5) * cw, (ci * LEVELS + l + .54) * chh);
+    }
+  });
+}
+function put(px, py, z, color, ch, light, id = 0) {
+  const cx = Math.floor(px / cw), cy = Math.floor(py / chh);
+  if (cx < 0 || cy < 0 || cx >= cols || cy >= rows) return;
+  const i = cy * cols + cx;
+  if (z >= zb[i]) return;
+  zb[i] = z; cellCh[i] = ch; cellCo[i] = color; cellId[i] = id;
+  cellL[i] = Math.max(0, Math.min(LEVELS - 1, Math.round(light * (LEVELS - 1))));
+}
+
+const TILT = 0.2, cosT = Math.cos(TILT), sinT = Math.sin(TILT), CAM = 6;
+// ───────── Surpresas: partículas, presentes e trenó ─────────
+const chr = c => CHARS.indexOf(c), any = a => a[Math.random() * a.length | 0], rand = (a, b) => a + (b - a) * Math.random();
+const smooth = v => (v = Math.max(0, Math.min(1, v)), v * v * (3 - 2 * v));
+let time = 0, started = false, paused = false;
+let clock = 0, angle = 0, spin = SPIN;       // clock anda sempre; time (mais abaixo) é o tempo da árvore
+let aim = { x: 0, y: 0 }, holding = false, charge = 0, pull = 0;
+let parts = [], found = new Set(), openAt = Array(6).fill(-99), wiggleAt = Array(6).fill(-99), nextWiggle = 0;
+let stormEnd = 0, partyEnd = 0, binaryEnd = 0, finaleAt = 0, boomEnd = 0, nextBoom = 0, sleigh = null, nextSleigh = 0;
+const lidY = new Float32Array(14);
+
+function burst(x, y, n, speed, colors, chars, life = 1.6, grav = .9, up = 0) {
+  for (let i = 0; i < n; i++) {
+    const a = rand(0, TAU), v = speed * Math.sqrt(Math.random()) * S;
+    parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - up * S, grav, life: life * rand(.6, 1), age: 0,
+                 color: any(colors), ch: chr(any(chars)) });
+  }
+}
+function project(x, y, z) {
+  const ca = Math.cos(angle), sa = Math.sin(angle), X = x * ca - z * sa, Z = x * sa + z * ca;
+  const k = CAM / (CAM + Z * cosT - y * sinT) * S;
+  return [W / 2 + X * k, oy - (y * cosT + Z * sinT) * k];
+}
+let toastTimer;
+function toast(text, small = "", secs = 5.5) {
+  $("toast").textContent = text;
+  if (small) $("toast").append(Object.assign(document.createElement("small"), { textContent: small }));
+  $("toast").hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => $("toast").hidden = true, secs * 1000);
+}
+function openGift(id) {
+  if (!running() || time < T.gifts[1] + .5 || clock - openAt[id] < 2.6) return;
+  openAt[id] = clock; found.add(id);
+  const [cx, h, cz] = giftAt[id], [x, y] = project(cx, h - .1, cz);
+  burst(x, y, 50, .5, [GOLD, WARM], "*+", 1.3, .8, .9);
+  chime();
+  if (id === 1) burst(x, y, 260, 1.3, [RED, GOLD, GREEN, BLUE, WHITE], "%#*=~", 3.6, .75, 1.9);
+  if (id === 2) stormEnd = clock + 10;
+  if (id === 3) partyEnd = clock + 11;
+  if (id === 4) binaryEnd = clock + 9;
+  if (id === 5) callSleigh();
+  const all = found.size === 5;
+  toast(GIFT_MESSAGES[id - 1], `${found.size} de 5 presentes`);
+  if (all && !finaleAt) finaleAt = clock + 6;
+}
+
+// Trenó: cada letra é uma célula colorida
+const PAL = { G: [GREEN, .85], Y: [GOLD, .9], R: [RED, 1], r: [RED, .68], W: [WHITE, .92], P: [SKIN, .95],
+              B: [BROWN, .95], T: [WARM, .8], D: [DIM, .1] };
+const SANTA = [
+  "......GG.............WRRR.....",
+  "....GGGGGG............RRRRR...",
+  "...GGGGGGGG..........WWWWWWW..",
+  "..GGGGGGGGGG..........PPDPDP..",
+  "..GGYYGGGYYG.........WWPPPPP..",
+  "..GGGGGGGGGG.........RWWWWWW..",
+  "YY.GGGGGGGG.........RRRWWWWRRR",
+  "rYY.GGGGGG.........RRRRRWWRRRR",
+  "rrrrrrrrrrrrrrrrrrrrrrrrr.....",
+  ".rrrrrrrrrrrrrrrrrrrrrrrrr..Y.",
+  ".YYYYYYYYYYYYYYYYYYYYYYYYYYYY.",
+  "..rrrrrrrrrrrrrrrrrrrrrrrrr...",
+  "....Y......Y.......Y.....Y....",
+  "YYYYYYYYYYYYYYYYYYYYYYYYYYYYY."];
+const DEER = [
+  "..............T.T.T.",
+  "..............TTTTT.",
+  "...............TTT..",
+  "...............BBBB.",
+  "..............BBBDBB",
+  "W.............BBBBBN",
+  ".BBBBBBBBBBBBYYBB...",
+  ".BBBBBBBBBBBBYY.....",
+  ".BBBBBBBBBBBBBB....."];
+const LEGS = [[".BBB........BBB.....", "BB..BB.....BB..BB...", "B.....B...B......B.."],
+              ["..BBB......BBB......", "..BB.......BB.......", "...BB.......BB......"]];
+function sprite(rowsOf, x0, y0, flip, noseRed) {
+  x0 = Math.round(x0); y0 = Math.round(y0);
+  rowsOf.forEach((r, y) => {
+    for (let x = 0; x < r.length; x++) {
+      const c = r[x]; if (c === ".") continue;
+      const [color, l] = c === "N" ? PAL[noseRed ? "R" : "D"] : PAL[c];
+      put((x0 + (flip ? r.length - 1 - x : x) + .5) * cw, (y0 + y + .5) * chh, -60, color, chr("#%&#"[(x * 7 + y * 3) % 4]), l, 20);
+    }
+  });
+}
+function callSleigh() {
+  if (sleigh) return;
+  sleigh = { at: clock, dir: Math.random() < .5 ? 1 : -1, y: rand(-.15, .2), deer: cols < 130 ? 2 : 3, hit: false };
+  jingle();
+}
+function drawSleigh() {
+  const { dir, deer } = sleigh, p = (clock - sleigh.at) / (calm ? 12 : 8), w = 34 + deer * 23;
+  if (p > 1) { sleigh = null; return }
+  const left = dir > 0 ? -w + (cols + w) * p : cols - (cols + w) * p;
+  const top = (oy - (2.3 + sleigh.y + .3 * Math.sin(p * Math.PI)) * S) / chh;
+  const at = (o, len) => left + (dir > 0 ? o : w - o - len), bob = k => Math.sin(clock * 5 - k) * 1.1;
+  sprite(SANTA, at(0, 30), top + bob(0), dir < 0);
+  sleigh.x = (at(0, 30) + 15) * cw; sleigh.yy = (top + 9) * chh;
+  for (let k = 0; k < deer; k++) {
+    const o = 34 + k * 23, leg = LEGS[Math.floor(clock * 5 + k * .5) % 2];
+    sprite([...DEER, ...leg], at(o, 20), top + 1 + bob(k + 1), dir < 0, k === deer - 1);
+  }
+  for (let x = 29; x < w - 9; x++)            // rédeas
+    put((at(x, 1) + .5) * cw, (top + 7.5 + bob(x / 23)) * chh, -59, GOLD, chr("-"), .8, 20);
+  if (!calm) for (let i = 0; i < 2; i++)
+    parts.push({ x: (at(0, 1) + .5) * cw, y: (top + rand(8, 14)) * chh, vx: -dir * rand(0, .3) * S, vy: rand(-.05, .15) * S,
+                 grav: .15, life: rand(.7, 1.8), age: 0, color: any([GOLD, WARM, WHITE]), ch: chr(any("*+.")) });
+}
+function stepFx(dt) {
+  clock += dt;
+  if (!started) {
+    charge = holding ? Math.min(1, charge + dt / 1.5) : Math.max(0, charge - dt * .3);
+    pull = charge; tip();
+  } else {
+    pull = Math.max(0, pull - dt / .9);
+    spin += ((calm ? .15 : SPIN) * (clock < partyEnd ? 2.6 : 1) - spin) * Math.min(1, dt * 2);
+    angle += spin * dt;
+    if (time > nextSleigh) { callSleigh(); nextSleigh = time + rand(...SLEIGH_EVERY) }
+    if (time > T.message && clock > nextWiggle) {        // um presente fechado se mexe, como quem chama
+      const shut = [1, 2, 3, 4, 5].filter(i => !found.has(i));
+      if (shut.length) wiggleAt[any(shut)] = clock;
+      nextWiggle = clock + rand(3, 6);
+    }
+    if (finaleAt > 0 && clock > finaleAt) { finaleAt = -1; boomEnd = clock + 10; toast(FINALE, "", 9) }
+    if (clock < boomEnd && clock > nextBoom) {
+      nextBoom = clock + rand(.35, .8);
+      burst(rand(.1, .9) * W, oy - rand(1.3, 2.8) * S, calm ? 30 : 110, rand(.6, 1), any([[RED, WARM], [GOLD, WHITE], [GREEN, WARM], [BLUE, WHITE]]), "*+*", 1.7, .35);
+    }
+  }
+  for (const p of parts) {
+    p.age += dt; p.vy += p.grav * S * dt; p.vx *= 1 - .9 * dt; p.vy *= 1 - .9 * dt;
+    p.x += p.vx * dt; p.y += p.vy * dt;
+  }
+  parts = parts.filter(p => p.age < p.life && p.y < H);
+}
+function drawSky() {
+  for (const s of sky) {
+    const e = smooth(pull * 1.5 - s.d * .5);            // 0 = no céu, 1 = girando em volta do dedo
+    let x = s.x * W, y = s.y * H;
+    if (e) {
+      const a = s.ph + clock * (1.4 + 2 * s.d), r = (.05 + .3 * s.d) * (1.3 - .6 * pull) * S;
+      x += (aim.x + Math.cos(a) * r - x) * e; y += (aim.y + Math.sin(a) * r - y) * e;
+    }
+    const l = .45 + .3 * Math.sin(clock * 1.3 + s.ph);
+    put(x, y, e ? -80 : 1e6, e > .5 ? (s.d > .5 ? GOLD : WARM) : DIM, e > .8 ? chr("*") : s.ch, l + (1 - l) * e);
+  }
+  for (const s of snow)
+    put(((s.x + .015 * Math.sin(clock * .8 + s.ph)) % 1) * W, ((s.y + s.v * clock) % 1) * H, 1e5, WHITE, chr("*"), .55);
+  const left = stormEnd - clock;
+  if (left > 0) {
+    const n = storm.length * Math.min(1, left / 2, (10 - left) / 1.2);
+    for (let i = 0; i < n; i++) {
+      const s = storm[i], x = (s.x + clock * (.22 + .3 * s.v) + .02 * Math.sin(clock * 2 + s.ph)) % 1;
+      put(x * W, ((s.y + clock * (.3 + .35 * s.v)) % 1) * H, i % 3 ? -70 : 1e4, WHITE, chr(s.v > .6 ? "*" : s.v > .3 ? "+" : "."), .5 + .5 * s.v);
+    }
+  }
+  if (!started) {                                        // estrela-semente e anel de progresso
+    const R = .46 * S;
+    for (let i = 0; i < 48; i++) {
+      const a = i / 48 * TAU - TAU / 4, on = i / 48 < charge;
+      put(aim.x + Math.cos(a) * R, aim.y + Math.sin(a) * R, -90, on ? GOLD : DIM, chr(on ? "#" : "."), on ? .95 : .7);
+    }
+    const len = (.09 + .02 * Math.sin(clock * 2.5) + .12 * charge) * S;
+    for (let r = 0; r < 4; r++) for (let d = 0; d < len; d += cw * .8)
+      put(aim.x + Math.cos(r * TAU / 4) * d, aim.y + Math.sin(r * TAU / 4) * d, -95, WARM, chr(d < cw ? "@" : "+"), 1 - .6 * d / len);
+  } else if (time < T.grow[0]) {                         // a semente cai até o pé da árvore
+    for (let k = 0; k < 12; k++) {
+      const u = Math.max(0, time / T.grow[0] - k * .03), q = u * u;
+      put(aim.x + (W / 2 - aim.x) * smooth(u), aim.y + (oy - aim.y) * q, -90, k ? GOLD : WHITE, chr(k ? "*" : "@"), 1 - k * .07);
+    }
+  }
+}
+
+function render(t) {
+  zb.fill(1e9); cellId.fill(0);
+  const ox = W / 2;
+  drawSky();
+  for (let i = 1; i < 6; i++) {
+    const a = clock - openAt[i], w = clock - wiggleAt[i];
+    const hop = (a < 3 ? Math.abs(Math.sin(a * 8)) * .1 * Math.exp(-a * 2.2) : 0) + (w < .6 ? Math.abs(Math.sin(w * 10.5)) * .035 : 0);
+    lidY[i] = hop; lidY[i + 8] = hop + (a < 2.6 ? .3 * smooth(a * 4) * (1 - smooth((a - 1.9) * 2)) : 0);
+  }
+  const party = clock < partyEnd, binary = clock < binaryEnd, zero = chr("0"), PARTY = [RED, GREEN, GOLD, BLUE];
+  const ca = Math.cos(angle), sa = Math.sin(angle);
+  const lampsOn = Math.max(0, Math.min(1, (t - T.lights[0]) / 2));
+  const { x: X, y: Y, z: Z, nx, ny, nz, born, l: L, blink, glow, color: CO, ch: CH, lit, shiny, solid, gift: GI } = PT;
+  for (let i = 0; i < N; i++) {
+    const age = t - born[i];
+    if (age < 0) break;                                     // estão em ordem de nascimento
+    let color = CO[i], l, d = 0;
+    if (lit[i]) {                                           // luz vindo de cima, da esquerda e da frente
+      const b = nx[i] * sa + nz[i] * ca;
+      if (solid[i] && b * cosT - ny[i] * sinT > .3) continue; // face de trás: nem desenha
+      d = -.5 * (nx[i] * ca - nz[i] * sa) + .62 * ny[i] - .6 * b;
+    }
+    const x = X[i] * ca - Z[i] * sa, z = X[i] * sa + Z[i] * ca, y = Y[i] + lidY[GI[i]];
+    const depth = z * cosT - y * sinT, k = CAM / (CAM + depth) * S;
+    const cx = (ox + x * k) / cw | 0, cy = (oy - (y * cosT + z * sinT) * k) / chh | 0;
+    if (cx < 0 || cy < 0 || cx >= cols || cy >= rows) continue;
+    const c = cy * cols + cx;
+    if (depth >= zb[c]) continue;                           // z-buffer: só o ponto mais próximo aparece
+    l = L[i] * (1 - .2 * z);
+    if (lit[i]) {
+      l *= .42 + .6 * Math.max(0, d);
+      if (shiny[i] && d > .955) { color = WHITE; l = 1 }
+    }
+    l += glow[i] * lampsOn;
+    if (blink[i] >= 0) l *= .78 + .22 * Math.sin(t * 2.4 + blink[i]);
+    if (age < .25 && !calm) { color = WHITE; l = 1 }        // clarão ao nascer
+    let ch = CH[i];
+    if (binary && color === GREEN && !GI[i]) ch = zero + (i * 7 + (clock * 3 + i * .37 | 0)) % 2;
+    if (party && color !== WHITE && (blink[i] >= 0 || shiny[i])) {   // luzes, festão e bolas trocam de cor
+      color = PARTY[(shiny[i] ? born[i] * 97 + clock * 1.2 : Y[i] * 5 - clock * 2.2 + 400) % 4 | 0];
+      if (blink[i] >= 0) l = 1;
+    }
+    zb[c] = depth; cellCh[c] = ch; cellCo[c] = color; cellId[c] = GI[i] & 7;
+    cellL[c] = Math.max(0, Math.min(LEVELS - 1, Math.round(l * (LEVELS - 1))));
+  }
+  if (t > T.star) {
+    const age = t - T.star, flash = calm ? 0 : Math.exp(-age * 2.2);
+    const pop = Math.min(1, age * 4), sy = oy - (HEIGHT + .1) * cosT * S;
+    for (const [x, y, ch] of starPts)
+      put(ox + x * S * pop, sy - y * S * pop, -50, flash > .4 ? WHITE : GOLD, ch, .9 + .1 * Math.sin(t * 2));
+    for (let r = 0; r < 8; r++) {
+      const a = r * TAU / 8 + TAU / 16, len = (.27 + .05 * Math.sin(t * 2 + r) + .5 * flash) * S;
+      for (let d = .2 * S; d < len; d += chh * .6)
+        put(ox + Math.cos(a) * d, sy - Math.sin(a) * d, -40, GOLD, CHARS.indexOf("+"), .8 * (1 - d / len) + .3);
+    }
+  }
+  if (sleigh) drawSleigh();
+  for (const p of parts) put(p.x, p.y, -100, p.color, p.ch, 1.1 * (1 - p.age / p.life) + .1);
+  g.fillStyle = "#04070f"; g.fillRect(0, 0, W, H);
+  for (let y = 0, i = 0; y < rows; y++)
+    for (let x = 0; x < cols; x++, i++)
+      if (zb[i] < 1e9)
+        g.drawImage(atlas, cellCh[i] * cw, (cellCo[i] * LEVELS + cellL[i]) * chh, cw, chh, x * cw, y * chh, cw, chh);
+
+  if (GLOW) {                               // brilho: a própria imagem, borrada, somada por cima
+    let src = cv;
+    for (const b of small) {
+      const c = b.getContext("2d", { alpha: false });
+      c.imageSmoothingQuality = "high"; c.drawImage(src, 0, 0, b.width, b.height); src = b;
+    }
+    g.globalCompositeOperation = "lighter"; g.imageSmoothingQuality = "high";
+    small.forEach((b, i) => { g.globalAlpha = GLOW * [.55, .85, .7][i]; g.drawImage(b, 0, 0, W, H) });
+    g.globalAlpha = 1; g.globalCompositeOperation = "source-over";
+  }
+  if (t > T.message && $("toast").hidden) {
+    const step = Math.min(S * .058, W * .92 / MESSAGE.length), shown = (t - T.message) * 14;
+    g.font = `bold ${Math.round(step * 1.15)}px Consolas, Menlo, "DejaVu Sans Mono", monospace`;
+    g.textAlign = "center"; g.textBaseline = "middle";
+    const x0 = W / 2 - (MESSAGE.length - 1) * step / 2, y = oy + .62 * S;
+    [...MESSAGE].forEach((c, i) => {
+      if (i > shown) return;
+      g.fillStyle = ["#ff5a5f", "#ffc440", "#4be082"][i % 3];
+      g.fillText(c, x0 + i * step, y);
+    });
+  }
+}
+
+// ───────── Música ─────────
+// Jingle Bells (James Pierpont, 1857, domínio público): [nota MIDI, tempos]
+const E = 76, F = 77, G = 79, D = 74, C = 72;
+const A1 = [[E,1],[E,1],[E,2],[E,1],[E,1],[E,2],[E,1],[G,1],[C,1.5],[D,.5],[E,4],
+            [F,1],[F,1],[F,1.5],[F,.5],[F,1],[E,1],[E,1],[E,.5],[E,.5]];
+const TUNE = [...A1, [E,1],[D,1],[D,1],[E,1],[D,2],[G,2], ...A1, [G,1],[G,1],[F,1],[D,1],[C,4]];
+const c_ = [48,55,60,64], f_ = [53,57,60,65], g_ = [43,55,59,62], d_ = [50,57,60,66];
+const CHORDS = [c_,c_,c_,c_,f_,c_,d_,g_, c_,c_,c_,c_,f_,c_,g_,c_];
+const BEAT = 60 / 168;
+let ac, master, tune, tag, timer, noteI, noteT, barI, barT, muted = false;
+
+function audio() {                           // precisa ser chamado dentro de um toque ou clique
+  if (!ac) {
+    ac = new (window.AudioContext || window.webkitAudioContext)();
+    master = ac.createGain(); master.gain.value = muted ? 0 : VOLUME; master.connect(ac.destination);
+  }
+  ac.resume();
+}
+const chime = () => ac && [84, 88, 91, 96].forEach((n, i) => bell(n, ac.currentTime + i * .07, .9, .2, master));
+function jingle() {                          // guizos do trenó
+  if (!ac) return;
+  for (let i = 0; i < 30; i++) {
+    const v = .05 * Math.sin((i + 1) / 31 * Math.PI);
+    [109, 112.4].forEach(n => bell(n + rand(-.3, .3), ac.currentTime + i * .24 + (i % 2) * .03, .16, v, master));
+  }
+}
+function bell(midi, when, dur, vol, out = tune) {
+  const f = 440 * 2 ** ((midi - 69) / 12);
+  [[1, 1], [2, .35], [3.01, .18], [5.4, .06]].forEach(([m, a]) => {
+    const o = ac.createOscillator(), v = ac.createGain(), end = when + dur / Math.sqrt(m);
+    o.frequency.value = f * m;
+    v.gain.setValueAtTime(0, when);
+    v.gain.linearRampToValueAtTime(vol * a, when + .006);
+    v.gain.exponentialRampToValueAtTime(.0001, end);
+    o.connect(v).connect(out); o.start(when); o.stop(end + .02);
+  });
+}
+function schedule() {
+  const ahead = ac.currentTime + .6;
+  while (noteT < ahead) {
+    const [n, b] = TUNE[noteI];
+    bell(n, noteT, .5 + b * BEAT, .28);
+    noteT += b * BEAT; noteI = (noteI + 1) % TUNE.length;
+  }
+  while (barT < ahead) {
+    const c = CHORDS[barI];
+    [c[0], c[2], c[1], c[3]].forEach((n, i) => bell(n, barT + i * BEAT, .7, i ? .08 : .15));
+    barT += 4 * BEAT; barI = (barI + 1) % CHORDS.length;
+  }
+}
+// Player oficial do YouTube: precisa ficar visível, e só funciona com a página publicada (http/https)
+let yt, ytReady = false, ytFailed = !YOUTUBE_ID || !!MUSIC_FILE || !location.protocol.startsWith("http");
+if (!ytFailed) {
+  const s = document.createElement("script");
+  s.src = "https://www.youtube.com/iframe_api"; s.onerror = () => ytFail(); document.head.append(s);
+}
+function ytFail() {                          // sem YouTube: volta para o Jingle Bells
+  if (ytFailed) return;
+  ytFailed = true; ytReady = false;
+  $("yt").hidden = true; resize();
+  if (started) { musicStart(); musicRun(running()) }
+}
+function ytStart() {
+  if (ytReady) { yt.seekTo(0, true); yt.playVideo(); return }
+  if (yt) return;
+  if (!window.YT?.Player) {                  // a API ainda está carregando
+    setTimeout(() => { if (!ytFailed && !yt) (performance.now() - ytAsked > 8000 ? ytFail : ytStart)() }, 200);
+    return;
+  }
+  $("yt").hidden = false; resize();
+  yt = new YT.Player("ytp", {
+    videoId: YOUTUBE_ID, width: "100%", height: "100%",
+    playerVars: { autoplay: 1, loop: 1, playlist: YOUTUBE_ID, playsinline: 1, rel: 0, origin: location.origin },
+    events: {
+      onReady: () => { ytReady = true; yt.setVolume(VOLUME * 100); if (muted) yt.mute(); musicRun(running()) },
+      onError: ytFail,
+    },
+  });
+}
+let ytAsked = 0;
+function musicStart() {
+  audio();
+  if (!ytFailed) { ytAsked = performance.now(); ytStart(); return }
+  if (MUSIC_FILE) {
+    tag ??= Object.assign(new Audio(MUSIC_FILE), { loop: true, volume: VOLUME, muted });
+    tag.currentTime = 0; tag.play().catch(() => {});
+    return;
+  }
+  clearInterval(timer); tune?.disconnect();
+  tune = ac.createGain(); tune.connect(master);
+  noteI = barI = 0; noteT = barT = ac.currentTime + T.grow[0];
+  schedule(); timer = setInterval(schedule, 150);
+}
+function musicRun(on) {
+  if (ytReady) on ? yt.playVideo() : yt.pauseVideo();
+  if (tag) on ? tag.play().catch(() => {}) : tag.pause();
+  if (ac) on ? ac.resume() : ac.suspend();
+}
+
+// ───────── Controles e laço principal ─────────
+let last = 0;
+const running = () => started && !paused && !document.hidden;
+
+function restart() {
+  time = angle = 0; spin = SPIN; parts = []; sleigh = null; found.clear(); openAt.fill(-99); wiggleAt.fill(-99);
+  stormEnd = partyEnd = binaryEnd = finaleAt = boomEnd = 0; $("toast").hidden = true;
+  nextSleigh = T.message + rand(8, 16);
+  setPaused(false); musicStart();
+}
+function setPaused(p) { paused = p; $("bPause").textContent = p ? "Continuar" : "Pausar"; musicRun(running()) }
+function toggleMute() {
+  muted = !muted; $("bMute").textContent = muted ? "Com som" : "Sem som";
+  if (tag) tag.muted = muted;
+  if (ytReady) muted ? yt.mute() : yt.unMute();
+  if (master) master.gain.value = muted ? 0 : VOLUME;
+}
+// Abertura: segurar junta as estrelas, soltar acende a árvore
+const go = $("go"), touch = matchMedia("(pointer: coarse)").matches;
+function tip() {
+  const text = charge >= 1 ? "Agora solte!" : holding ? "Juntando as estrelas..." :
+    charge > .05 ? "Quase! Segure mais um pouquinho" : touch ? "Segure a tela para juntar as estrelas" : "Clique e segure para juntar as estrelas";
+  if ($("tip").textContent !== text) $("tip").textContent = text;
+}
+function begin() {
+  if (started) return;
+  started = true; holding = false; go.hidden = true; $("bar").hidden = false;
+  restart(); pull = 1;
+  burst(aim.x, aim.y, calm ? 40 : 170, 1.5, [GOLD, WARM, WHITE], "*+.", 1.5, .5);
+  chime();
+}
+const release = () => { holding = false; if (charge >= 1) begin() };
+const point = e => { aim = { x: e.clientX * dpr, y: e.clientY * dpr } };
+go.onpointerdown = e => { if (e.button) return; go.setPointerCapture(e.pointerId); point(e); holding = true };
+go.onpointermove = e => { if (holding) point(e) };
+go.onpointerup = release;
+go.onpointercancel = () => holding = false;
+go.oncontextmenu = e => e.preventDefault();
+go.onkeydown = e => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); holding = true } };
+go.onkeyup = e => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); release() } };
+go.onblur = () => holding = false;
+go.onclick = e => { if (!e.detail) begin() };             // leitores de tela disparam um clique simples
+// Alguns celulares só liberam o som no fim do toque
+for (const ev of ["touchend", "click"]) addEventListener(ev, () => { if (running() && ac?.state === "suspended") ac.resume() });
+
+// Toque nos presentes e no trenó, com folga para o dedo
+function under(e, reach) {
+  const x = e.clientX * dpr / cw | 0, y = e.clientY * dpr / chh | 0;
+  for (let r = 0; r <= reach; r++)
+    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+      const id = x + dx >= 0 && x + dx < cols && y + dy >= 0 && y + dy < rows ? cellId[(y + dy) * cols + x + dx] : 0;
+      if (id) return id;
+    }
+  return 0;
+}
+cv.onpointermove = e => cv.style.cursor = running() && under(e, 0) ? "pointer" : "";
+cv.onpointerdown = e => {
+  const id = running() ? under(e, e.pointerType === "touch" ? 3 : 1) : 0;
+  if (id === 20) {
+    if (sleigh.hit) return;
+    sleigh.hit = true; chime(); toast("Ho ho ho!", "", 3);
+    burst(sleigh.x, sleigh.yy, 90, .5, [RED, GREEN, GOLD, BLUE], "#$@", 3.4, .8, .3);
+  } else if (id) openGift(id);
+};
+$("bPause").onclick = () => setPaused(!paused);
+$("bAgain").onclick = restart;
+$("bMute").onclick = toggleMute;
+addEventListener("keydown", e => {
+  if (!started || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.code === "Space" && e.target.tagName !== "BUTTON") { e.preventDefault(); setPaused(!paused) }
+  if (e.key.toLowerCase() === "r") restart();
+  if (e.key.toLowerCase() === "m") toggleMute();
+  if (e.key >= "1" && e.key <= "5") openGift(+e.key);
+});
+document.addEventListener("visibilitychange", () => musicRun(running()));
+addEventListener("resize", () => { resize(); render(time) });
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (now - last < 30) return;           // ~30 fps
+  const dt = Math.min((now - last) / 1000, .1); last = now;
+  if (started && !running()) return;
+  if (started) time += dt;
+  stepFx(dt); render(time);
+}
+resize(); render(0); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
